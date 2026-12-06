@@ -10,7 +10,7 @@ export interface ZoneDef { id: ZoneId; x: number; z: number; r: number }
 
 export const ZONES: ZoneDef[] = [
   { id: 'about', x: -54, z: -18, r: 11 },
-  { id: 'projects', x: 54, z: -18, r: 12 },
+  { id: 'projects', x: 53.5, z: -18, r: 15 },
   { id: 'skills', x: 36, z: 36, r: 14 },
   { id: 'contact', x: -18, z: 54, r: 10 },
   { id: 'wheel', x: -58, z: 112, r: 12 },
@@ -214,6 +214,22 @@ export function createScooter(): ScooterRig {
     if (o instanceof THREE.Mesh) o.castShadow = true;
   });
   return { group, wheels, fork };
+}
+
+/** A billboard with a correctly-readable face on BOTH sides — a
+ *  single DoubleSide plane shows mirrored text from behind. */
+function doubleFacedBillboard(tex: THREE.Texture, w: number, h: number): THREE.Group {
+  const g = new THREE.Group();
+  const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.85 });
+  const front = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
+  front.position.z = 0.02;
+  front.castShadow = true;
+  const back = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
+  back.position.z = -0.02;
+  back.rotation.y = Math.PI;
+  back.castShadow = true;
+  g.add(front, back);
+  return g;
 }
 
 export function buildWorld(scene: THREE.Scene): WorldRefs {
@@ -429,6 +445,36 @@ export function buildWorld(scene: THREE.Scene): WorldRefs {
     colliders.push({ x: ox, z: oz, r: 1 });
   });
 
+  // ---------- street detail: zebra crossings + benches ----------
+  const zebraM = new THREE.MeshStandardMaterial({ color: 0xd9d4e8, roughness: 0.9 });
+  for (let i = 0; i < 6; i++) {
+    scene.add(box(0.7, 0.03, 3, zebraM, -3.9 + i * 1.55, 0.03, 13.5));
+    const zb = box(3, 0.03, 0.7, zebraM, 41, 0.03, -25.5 + i * 1.55);
+    scene.add(zb);
+  }
+  const benchM = new THREE.MeshStandardMaterial({ color: 0x6b4a2f, roughness: 1 });
+  const addBench = (x: number, z: number, rotY: number) => {
+    const g = new THREE.Group();
+    const seat = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.12, 0.6), benchM);
+    seat.position.y = 0.55;
+    const back = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.6, 0.1), benchM);
+    back.position.set(0, 0.95, -0.28);
+    const leg1 = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.55, 0.5), STEEL);
+    leg1.position.set(-0.9, 0.27, 0);
+    const leg2 = leg1.clone();
+    leg2.position.x = 0.9;
+    g.add(seat, back, leg1, leg2);
+    g.position.set(x, 0, z);
+    g.rotation.y = rotY;
+    scene.add(g);
+    colliders.push({ x, z, r: 0.8 });
+  };
+  addBench(-8, 14.5, 0.4);
+  addBench(8, 14.5, -0.4);
+  addBench(50, -0.5, Math.PI / 2);
+  addBench(57, -35.5, -Math.PI / 2);
+  addBench(-47, -11, Math.PI / 2);
+
   // ---------- Eiffel tower ----------
   const tower = new THREE.Group();
   tower.position.set(0, 0, -62);
@@ -574,10 +620,7 @@ export function buildWorld(scene: THREE.Scene): WorldRefs {
     const a = (i / PROJECTS.length) * Math.PI * 2 + 0.5;
     const bx = Math.cos(a) * 7.1;
     const bz = Math.sin(a) * 7.1;
-    const bb = new THREE.Mesh(
-      new THREE.PlaneGeometry(4.6, 3.05),
-      new THREE.MeshStandardMaterial({ map: billboardTexture(p), roughness: 0.85, side: THREE.DoubleSide }),
-    );
+    const bb = doubleFacedBillboard(billboardTexture(p), 4.6, 3.05);
     bb.position.set(bx, 2.6, bz);
     bb.lookAt(0, 2.6, 0);
     deck.add(bb);
@@ -618,29 +661,56 @@ export function buildWorld(scene: THREE.Scene): WorldRefs {
   addTree(-63, -9);
   addTree(-45, -9);
 
-  // ---------- Projects plaza billboards ----------
+  // ---------- Projects plaza: a two-row gallery walk ----------
+  // Two parallel rows of billboards face a central walkway, so every
+  // board is fully visible from the walk — no arc crowding.
   const projLabel = labelSprite('PROJECTS PLAZA', '#ffd9a0');
-  projLabel.position.set(54, 7.6, -18);
+  projLabel.position.set(53.5, 8.5, -18);
   scene.add(projLabel);
+  const plazaPlate = box(26, 0.14, 40, plateMat, 53.5, 0.07, -18);
+  plazaPlate.receiveShadow = true;
+  scene.add(plazaPlate);
   PROJECTS.forEach((p, i) => {
-    const a = -Math.PI * 0.28 + (i / (PROJECTS.length - 1)) * Math.PI * 0.56;
-    // Alternate depths so neighbouring boards never interpenetrate.
-    const rr = i % 2 === 0 ? 10.2 : 12.6;
-    const bx = 54 + Math.cos(a) * rr;
-    const bz = -18 + Math.sin(a) * rr;
-    const bb = new THREE.Mesh(
-      new THREE.PlaneGeometry(5.4, 3.6),
-      new THREE.MeshStandardMaterial({ map: billboardTexture(p), roughness: 0.85, side: THREE.DoubleSide }),
-    );
+    const row = i < 3 ? 0 : 1; // 0 = east row facing west, 1 = west row facing east
+    const k = i % 3;
+    const bx = row === 0 ? 58 : 49;
+    const bz = -29 + k * 11;
+    const bb = doubleFacedBillboard(billboardTexture(p), 5.4, 3.6);
     bb.position.set(bx, 3.1, bz);
-    bb.lookAt(54, 3.1, -18);
-    bb.castShadow = true;
+    bb.lookAt(53.5, 3.1, bz);
     scene.add(bb);
     const post = box(0.2, 1.6, 0.2, STEEL, bx, 0.8, bz);
     scene.add(post);
     colliders.push({ x: bx, z: bz, r: 0.7 });
     billboards.push({ x: bx, z: bz, level: 0, index: i });
+    // podium base + a soft halo in the project's own colour
+    scene.add(box(6, 0.35, 1.4, STEEL, bx, 0.18, bz));
+    const halo = glowSprite(p.gradient[1], 9);
+    halo.position.set(bx, 3.2, bz);
+    halo.scale.set(9.5, 6.5, 1);
+    halo.material.opacity = 0.32;
+    scene.add(halo);
   });
+  addLamp(53.5, -35);
+  addLamp(53.5, -1);
+  // carpet path down the walkway + festoon string lights overhead
+  const carpet = box(3.2, 0.05, 36, new THREE.MeshStandardMaterial({ color: 0x5e2149, roughness: 1 }), 53.5, 0.17, -18);
+  carpet.receiveShadow = true;
+  scene.add(carpet);
+  const bulbM = new THREE.MeshStandardMaterial({ color: 0xffca7a, emissive: 0xff9d45, emissiveIntensity: 2.4 });
+  const bulbGeo = new THREE.SphereGeometry(0.14, 8, 6);
+  for (const fx of [50.6, 56.4]) {
+    for (let i = 0; i <= 14; i++) {
+      const fz = -34 + i * (32 / 14);
+      const sag = Math.sin((i / 14) * Math.PI * 7) * 0.22;
+      const bulb = new THREE.Mesh(bulbGeo, bulbM);
+      bulb.position.set(fx, 4.55 - sag, fz);
+      scene.add(bulb);
+    }
+  }
+  const plazaLight = new THREE.PointLight(0xffb36b, 160, 26, 1.8);
+  plazaLight.position.set(53.5, 4.5, -18);
+  scene.add(plazaLight);
 
   // ---------- Skills district ----------
   const skillsPlate = box(27, 0.16, 27, new THREE.MeshStandardMaterial({ color: 0x2c2145, roughness: 1 }), 36, 0.08, 36);
@@ -712,13 +782,9 @@ export function buildWorld(scene: THREE.Scene): WorldRefs {
     { x: -64, z: -45, title: 'RC3 HACKATHON', lines: ['Riphah Computing Challenge Cup', 'Lahore · November 2026', 'HomeSplit built in 5 hours'] },
   ];
   for (const pv of pavilions) {
-    const board = new THREE.Mesh(
-      new THREE.PlaneGeometry(5, 3.1),
-      new THREE.MeshStandardMaterial({ map: boardTexture(pv.title, pv.lines), roughness: 0.85, side: THREE.DoubleSide }),
-    );
+    const board = doubleFacedBillboard(boardTexture(pv.title, pv.lines), 5, 3.1);
     board.position.set(pv.x, 2.9, pv.z);
     board.lookAt(-72, 2.9, -36);
-    board.castShadow = true;
     scene.add(board);
     scene.add(box(0.18, 1.6, 0.18, STEEL, pv.x, 0.8, pv.z));
     colliders.push({ x: pv.x, z: pv.z, r: 0.6 });
@@ -750,13 +816,9 @@ export function buildWorld(scene: THREE.Scene): WorldRefs {
     const side = i % 2 === 0 ? -1 : 1;
     const jx = side * 5.6;
     const jz = -19 - i * 6.3;
-    const sign = new THREE.Mesh(
-      new THREE.PlaneGeometry(3.6, 2.25),
-      new THREE.MeshStandardMaterial({ map: boardTexture(j.year, [j.text], '#ffd9a0', 512, 320), roughness: 0.85, side: THREE.DoubleSide }),
-    );
+    const sign = doubleFacedBillboard(boardTexture(j.year, [j.text], '#ffd9a0', 512, 320), 3.6, 2.25);
     sign.position.set(jx, 2.2, jz);
     sign.rotation.y = side * -0.38;
-    sign.castShadow = true;
     scene.add(sign);
     scene.add(box(0.16, 1.4, 0.16, STEEL, jx, 0.7, jz));
     colliders.push({ x: jx, z: jz, r: 0.45 });

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { buildWorld, createAvatar, createScooter, ZONES, type WorldRefs, type AvatarRig, type ScooterRig } from './world';
-import type { ZoneId } from '../config/content';
+import { PROJECTS, type ZoneId } from '../config/content';
 
 export interface HudCallbacks {
   onZone: (z: ZoneId | null) => void;
@@ -119,6 +119,17 @@ export class Engine {
     if (!this.started) {
       this.start();
       return;
+    }
+    if (this.mode === 'walk' || this.mode === 'deck') {
+      // Near a project billboard? E opens that project's page.
+      if (this.projectNow !== null) {
+        const p = PROJECTS[this.projectNow];
+        const url = p.liveUrl ?? p.codeUrl;
+        if (url) {
+          window.open(url, '_blank', 'noopener');
+          return;
+        }
+      }
     }
     if (this.mode === 'walk') {
       if (this.pos.distanceTo(new THREE.Vector3(this.scooterPos.x, 0, this.scooterPos.z)) < 3.1) {
@@ -273,7 +284,7 @@ export class Engine {
   private updateProjectProximity() {
     const level = this.mode === 'deck' ? DECK_TOP : 0;
     let best: number | null = null;
-    let bestD = 4.4;
+    let bestD = 6.5;
     for (const b of this.world.billboards) {
       if (Math.abs(b.level - level) > 0.6) continue;
       const d = Math.hypot(this.pos.x - b.x, this.pos.z - b.z);
@@ -285,6 +296,15 @@ export class Engine {
     if (best !== this.projectNow) {
       this.projectNow = best;
       this.cb.onProject(best);
+    }
+    // Contextual E prompt: near a billboard, E opens that project.
+    if (best !== null) {
+      const p = PROJECTS[best];
+      if ((p.liveUrl || p.codeUrl) && this.promptNow === null) {
+        this.setPrompt(`E — open ${p.title} ↗`);
+      }
+    } else if (this.promptNow?.startsWith('E — open')) {
+      this.setPrompt(null);
     }
   }
 
