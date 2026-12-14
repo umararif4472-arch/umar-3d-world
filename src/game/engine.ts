@@ -52,7 +52,9 @@ export class Engine {
   private groundY = 0;
 
   // scooter state
-  private scooterPos = new THREE.Vector3(4.5, 0, 21.5);
+  // parked front-right of spawn, in the player's first view of the city
+  private scooterPos = new THREE.Vector3(3.4, 0, 15.2);
+  private bikeMarker: THREE.Mesh | null = null;
   private scooterHeading = Math.PI * 0.9;
   private scooterSpeed = 0;
   private steerVis = 0;
@@ -97,6 +99,14 @@ export class Engine {
     this.scooter.group.rotation.y = this.scooterHeading;
     this.scooter.group.rotation.z = this.parkedLean; // resting on its kickstand
     this.scene.add(this.scooter.group);
+    // pulsing gold ring so the parked bike is easy to spot
+    this.bikeMarker = new THREE.Mesh(
+      new THREE.RingGeometry(1.5, 1.78, 40),
+      new THREE.MeshBasicMaterial({ color: 0xffc94d, transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false }),
+    );
+    this.bikeMarker.rotation.x = -Math.PI / 2;
+    this.bikeMarker.position.set(this.scooterPos.x, 0.06, this.scooterPos.z);
+    this.scene.add(this.bikeMarker);
 
     const params = new URLSearchParams(window.location.search);
     const cam = params.get('cam');
@@ -575,6 +585,7 @@ export class Engine {
       const spin = (this.scooterSpeed * dt) / this.scooter.wheelRadius;
       this.scooter.wheelFront.rotation.x += spin;
       this.scooter.wheelRear.rotation.x += spin;
+      if (this.bikeMarker) this.bikeMarker.visible = false;
       this.audio.setEngine(true, speed01, f);
       // --- rider seated properly: hips on seat, hands on bars, feet on pegs ---
       this.pos.copy(this.scooterPos);
@@ -656,6 +667,14 @@ export class Engine {
       this.avatar.foreR.rotation.x = -0.12;
       this.avatar.armL.rotation.z = 0.06;
       this.avatar.armR.rotation.z = -0.06;
+      // pulsing marker follows the parked bike, hidden while riding
+      if (this.bikeMarker) {
+        this.bikeMarker.visible = true; // this branch runs when not riding
+        this.bikeMarker.position.set(this.scooterPos.x, 0.06, this.scooterPos.z);
+        const pulse = 1 + Math.sin(t * 3.2) * 0.12;
+        this.bikeMarker.scale.set(pulse, pulse, 1);
+        (this.bikeMarker.material as THREE.MeshBasicMaterial).opacity = 0.65 + Math.sin(t * 3.2) * 0.25;
+      }
       // parked bike settles onto its kickstand
       this.parkedLean += (0.13 - this.parkedLean) * Math.min(1, dt * 4);
       if (this.mode === 'walk') this.scooter.group.rotation.z = this.parkedLean;
