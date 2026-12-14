@@ -21,16 +21,34 @@ export interface AvatarRig {
   group: THREE.Group;
   legL: THREE.Group;
   legR: THREE.Group;
+  shinL: THREE.Group;
+  shinR: THREE.Group;
   armL: THREE.Group;
   armR: THREE.Group;
+  foreL: THREE.Group;
+  foreR: THREE.Group;
+  head: THREE.Group;
   body: THREE.Group;
 }
 
-export interface ScooterRig {
+export interface BikeRig {
   group: THREE.Group;
-  wheels: THREE.Mesh[];
+  body: THREE.Group;
+  wheelFront: THREE.Group;
+  wheelRear: THREE.Group;
   fork: THREE.Group;
+  kickstand: THREE.Group;
+  headlight: THREE.SpotLight;
+  headlightLens: THREE.MeshStandardMaterial;
+  headlightGlow: THREE.Sprite;
+  tailLens: THREE.MeshStandardMaterial;
+  wheelRadius: number;
 }
+/** Back-compat alias (the bike used to be a simple scooter). */
+export type ScooterRig = BikeRig;
+
+export interface CoinSpot { group: THREE.Group; x: number; z: number; taken: boolean }
+export type TimeOfDay = 'sunset' | 'night' | 'day';
 
 export interface WorldRefs {
   colliders: CircleCollider[];
@@ -41,6 +59,8 @@ export interface WorldRefs {
   deckY: number;
   deckCenter: THREE.Vector3;
   deckRadius: number;
+  coins: CoinSpot[];
+  setTimeOfDay: (mode: TimeOfDay, instant?: boolean) => void;
   update: (dt: number, t: number) => void;
 }
 
@@ -128,93 +148,276 @@ export function createAvatar(): AvatarRig {
   const mkArm = (side: 1 | -1) => {
     const gArm = new THREE.Group();
     gArm.position.set(0.4 * side, 1.6, 0);
-    const mesh = box(0.17, 0.64, 0.17, shirt, 0, -0.26, 0);
-    const hand = box(0.15, 0.14, 0.15, skin, 0, -0.62, 0);
-    gArm.add(mesh, hand);
+    const upper = box(0.17, 0.36, 0.17, shirt, 0, -0.16, 0);
+    const fore = new THREE.Group();
+    fore.position.set(0, -0.34, 0);
+    const foreMesh = box(0.15, 0.32, 0.15, skin, 0, -0.14, 0);
+    const hand = box(0.15, 0.14, 0.15, skin, 0, -0.34, 0);
+    fore.add(foreMesh, hand);
+    gArm.add(upper, fore);
     body.add(gArm);
-    return gArm;
+    return { arm: gArm, fore };
   };
   const mkLeg = (side: 1 | -1) => {
     const gLeg = new THREE.Group();
     gLeg.position.set(0.16 * side, 0.98, 0);
-    const mesh = box(0.21, 0.88, 0.21, pants, 0, -0.44, 0);
-    const shoe = box(0.22, 0.12, 0.34, hairM, 0, -0.9, 0.05);
-    gLeg.add(mesh, shoe);
+    const thigh = box(0.21, 0.48, 0.21, pants, 0, -0.22, 0);
+    const shin = new THREE.Group();
+    shin.position.set(0, -0.46, 0);
+    const shinMesh = box(0.18, 0.44, 0.18, pants, 0, -0.2, 0);
+    const shoe = box(0.22, 0.12, 0.34, hairM, 0, -0.46, 0.06);
+    shin.add(shinMesh, shoe);
+    gLeg.add(thigh, shin);
     body.add(gLeg);
-    return gLeg;
+    return { leg: gLeg, shin };
   };
-  const armL = mkArm(-1);
-  const armR = mkArm(1);
-  const legL = mkLeg(-1);
-  const legR = mkLeg(1);
+  const aL = mkArm(-1);
+  const aR = mkArm(1);
+  const lL = mkLeg(-1);
+  const lR = mkLeg(1);
   group.traverse((o) => {
     if (o instanceof THREE.Mesh) o.castShadow = true;
   });
-  return { group, legL, legR, armL, armR, body };
+  return { group, legL: lL.leg, legR: lR.leg, shinL: lL.shin, shinR: lR.shin, armL: aL.arm, armR: aR.arm, foreL: aL.fore, foreR: aR.fore, head, body };
 }
 
-export function createScooter(): ScooterRig {
+/**
+ * A detailed low-poly motorcycle — Umar's yellow bike.
+ * Forward is +Z. Wheel radius 0.36, wheelbase 1.5 (front axle z=+0.78,
+ * rear axle z=-0.72). The fork group steers; wheel groups spin on X;
+ * the whole group leans on Z (engine sets rotation order YXZ).
+ */
+export function createMotorcycle(): BikeRig {
   const group = new THREE.Group();
-  const yellow = new THREE.MeshStandardMaterial({ color: 0xf2b705, roughness: 0.4, metalness: 0.25, flatShading: true });
-  const dark = new THREE.MeshStandardMaterial({ color: 0x1c1c22, roughness: 0.8, flatShading: true });
-  const chrome = new THREE.MeshStandardMaterial({ color: 0xb9c2cc, roughness: 0.3, metalness: 0.8, flatShading: true });
+  group.rotation.order = 'YXZ';
+  const body = new THREE.Group();
+  group.add(body);
+  const paint = new THREE.MeshStandardMaterial({ color: 0xffc400, emissive: 0x4a3000, emissiveIntensity: 0.45, roughness: 0.28, metalness: 0.35, flatShading: true });
+  const paintDark = new THREE.MeshStandardMaterial({ color: 0xc78f04, roughness: 0.4, metalness: 0.3, flatShading: true });
+  const black = new THREE.MeshStandardMaterial({ color: 0x17181d, roughness: 0.85, flatShading: true });
+  const rubber = new THREE.MeshStandardMaterial({ color: 0x101114, roughness: 0.95, flatShading: true });
+  const leather = new THREE.MeshStandardMaterial({ color: 0x241a12, roughness: 0.9, flatShading: true });
+  const chrome = new THREE.MeshStandardMaterial({ color: 0xc7d0da, roughness: 0.22, metalness: 0.9, flatShading: true });
+  const steelDark = new THREE.MeshStandardMaterial({ color: 0x3a3f47, roughness: 0.45, metalness: 0.8, flatShading: true });
+  const orange = new THREE.MeshStandardMaterial({ color: 0xff8c1a, emissive: 0xcc5e00, emissiveIntensity: 0.7, roughness: 0.5 });
+  const WHEEL_R = 0.36;
 
-  const wheels: THREE.Mesh[] = [];
-  const mkWheel = (z: number) => {
-    const wgeo = new THREE.CylinderGeometry(0.34, 0.34, 0.13, 18);
-    const w = new THREE.Mesh(wgeo, dark);
-    w.rotation.z = Math.PI / 2;
-    w.position.set(0, 0.34, z);
-    const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 0.15, 12), chrome);
+  const mkWheel = (width: number): THREE.Group => {
+    const spin = new THREE.Group();
+    const tire = new THREE.Mesh(new THREE.TorusGeometry(0.265, 0.095, 10, 26), rubber);
+    tire.rotation.y = Math.PI / 2;
+    tire.scale.x = width / 0.19;
+    spin.add(tire);
+    const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.215, 0.215, width * 0.62, 18), steelDark);
+    rim.rotation.z = Math.PI / 2;
+    spin.add(rim);
+    for (let i = 0; i < 5; i++) {
+      const spoke = box(width * 0.7, 0.4, 0.055, chrome);
+      spoke.rotation.x = (i / 5) * Math.PI;
+      spin.add(spoke);
+    }
+    const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, width * 0.95, 12), chrome);
     hub.rotation.z = Math.PI / 2;
-    w.add(hub);
-    group.add(w);
-    wheels.push(w);
-    return w;
+    spin.add(hub);
+    const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.02, 18), chrome);
+    disc.rotation.z = Math.PI / 2;
+    disc.position.x = width * 0.42;
+    spin.add(disc);
+    return spin;
   };
-  mkWheel(-0.62);
-  const bodyMain = box(0.36, 0.3, 1.05, yellow, 0, 0.58, -0.08);
-  const floor = box(0.4, 0.08, 0.55, dark, 0, 0.4, 0.18);
-  const seat = box(0.36, 0.13, 0.52, dark, 0, 0.82, -0.28);
-  const rearBody = box(0.38, 0.34, 0.3, yellow, 0, 0.62, -0.52);
-  group.add(bodyMain, floor, seat, rearBody);
 
+  // rear wheel + swingarm + chain
+  const wheelRear = mkWheel(0.17);
+  wheelRear.position.set(0, WHEEL_R, -0.72);
+  body.add(wheelRear);
+  for (const sx of [-1, 1]) {
+    const arm = box(0.05, 0.09, 0.62, steelDark, 0.11 * sx, 0.38, -0.44);
+    arm.rotation.x = 0.06;
+    body.add(arm);
+    const shock = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.42, 8), chrome);
+    shock.position.set(0.14 * sx, 0.58, -0.62);
+    shock.rotation.x = 0.5;
+    body.add(shock);
+  }
+  const chain = box(0.03, 0.05, 0.66, black, -0.13, 0.36, -0.42);
+  body.add(chain);
+  // rear fender + tail
+  for (let i = 0; i < 4; i++) {
+    const a = 0.5 + i * 0.42; // arc over the top-rear of the wheel
+    const seg = box(0.24, 0.035, 0.2, paintDark, 0, WHEEL_R + Math.sin(a) * 0.42, -0.72 - Math.cos(a) * 0.42 + 0.42 * 0);
+    seg.position.z = -0.72 + Math.cos(a + Math.PI / 2) * 0.42;
+    seg.rotation.x = a - Math.PI / 2 + Math.PI;
+    body.add(seg);
+  }
+
+  // engine + frame
+  const engineBlock = box(0.34, 0.34, 0.5, steelDark, 0, 0.42, -0.02);
+  body.add(engineBlock);
+  for (let i = 0; i < 4; i++) body.add(box(0.4, 0.035, 0.34, black, 0, 0.56 + i * 0.07, 0.1));
+  const frameTube = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.85, 8), paintDark);
+  frameTube.position.set(0, 0.78, 0.18);
+  frameTube.rotation.x = 1.15;
+  body.add(frameTube);
+
+  // fuel tank (teardrop), seat, tail cowl, side panels
+  const tank = new THREE.Mesh(new THREE.SphereGeometry(0.34, 18, 14), paint);
+  tank.scale.set(0.62, 0.52, 1.25);
+  tank.position.set(0, 0.84, 0.1);
+  tank.rotation.x = -0.08;
+  body.add(tank);
+  const tankCap = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.03, 12), chrome);
+  tankCap.position.set(0, 1.01, 0.16);
+  body.add(tankCap);
+  const seat = box(0.34, 0.11, 0.66, leather, 0, 0.88, -0.42);
+  seat.rotation.x = 0.05;
+  body.add(seat);
+  const tailCowl = box(0.3, 0.16, 0.34, paint, 0, 0.86, -0.78);
+  tailCowl.rotation.x = 0.18;
+  body.add(tailCowl);
+  for (const sx of [-1, 1]) {
+    const panel = box(0.05, 0.26, 0.52, paint, 0.2 * sx, 0.62, -0.3);
+    panel.rotation.x = -0.1;
+    body.add(panel);
+    const peg = box(0.16, 0.04, 0.09, black, 0.27 * sx, 0.34, -0.08);
+    body.add(peg);
+  }
+  const tailLens = new THREE.MeshStandardMaterial({ color: 0xff4438, emissive: 0xcc1a10, emissiveIntensity: 1.8, roughness: 0.4 });
+  const tailLight = box(0.2, 0.09, 0.05, tailLens, 0, 0.8, -0.96);
+  body.add(tailLight);
+  const plate = box(0.26, 0.18, 0.02, new THREE.MeshStandardMaterial({ color: 0xf2f0e6, roughness: 0.6 }), 0, 0.62, -0.98);
+  plate.rotation.x = 0.15;
+  body.add(plate);
+  for (const sx of [-1, 1]) {
+    const ind = new THREE.Mesh(new THREE.SphereGeometry(0.04, 8, 8), orange);
+    ind.position.set(0.22 * sx, 0.78, -0.9);
+    body.add(ind);
+  }
+
+  // exhaust: header pipe curving back to a chrome muffler (right side)
+  const header = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.7, 10), chrome);
+  header.position.set(0.17, 0.34, 0.05);
+  header.rotation.x = Math.PI / 2 - 0.12;
+  body.add(header);
+  const muffler = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.09, 0.52, 14), chrome);
+  muffler.position.set(0.2, 0.42, -0.62);
+  muffler.rotation.x = Math.PI / 2 - 0.1;
+  body.add(muffler);
+  const mufflerTip = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.04, 12), black);
+  mufflerTip.position.set(0.2, 0.45, -0.89);
+  mufflerTip.rotation.x = Math.PI / 2 - 0.1;
+  body.add(mufflerTip);
+
+  // kickstand (left side, shown when parked)
+  const kickstand = new THREE.Group();
+  kickstand.position.set(-0.16, 0.36, -0.18);
+  const standLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.52, 8), steelDark);
+  standLeg.position.set(-0.13, -0.2, 0);
+  standLeg.rotation.z = 0.55;
+  const standFoot = box(0.14, 0.03, 0.09, steelDark, -0.27, -0.42, 0);
+  kickstand.add(standLeg, standFoot);
+  body.add(kickstand);
+
+  // ---- steering assembly: fork, front wheel, bars, mirrors, headlight ----
   const fork = new THREE.Group();
-  fork.position.set(0, 0.34, 0.62);
-  const frontWheel = mkWheel(0);
-  frontWheel.position.set(0, 0, 0);
-  fork.add(frontWheel);
-  wheels[wheels.length - 1] = frontWheel;
-  const column = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.85, 10), chrome);
-  column.position.set(0, 0.45, -0.05);
-  column.rotation.x = 0.18;
-  fork.add(column);
-  const shield = box(0.4, 0.52, 0.08, yellow, 0, 0.52, 0.06);
-  shield.rotation.x = 0.18;
-  fork.add(shield);
-  const bar = box(0.52, 0.06, 0.06, dark, 0, 0.92, -0.1);
+  fork.position.set(0, 1.06, 0.52); // steering head
+  fork.rotation.order = 'YXZ';
+  const rake = 0.42; // fork angle from vertical
+  const forkLen = 0.92;
+  const axleLocal = new THREE.Vector3(0, -Math.cos(rake) * forkLen, Math.sin(rake) * forkLen);
+  for (const sx of [-1, 1]) {
+    const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.04, forkLen, 10), chrome);
+    leg.position.set(0.09 * sx, axleLocal.y / 2, axleLocal.z / 2);
+    leg.rotation.x = rake;
+    fork.add(leg);
+    const lower = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.045, 0.42, 10), paintDark);
+    lower.position.set(0.09 * sx, axleLocal.y * 0.78, axleLocal.z * 0.78);
+    lower.rotation.x = rake;
+    fork.add(lower);
+  }
+  const wheelFront = mkWheel(0.14);
+  wheelFront.position.copy(axleLocal);
+  fork.add(wheelFront);
+  for (let i = 0; i < 4; i++) {
+    const a = -0.55 + i * 0.42;
+    const seg = box(0.22, 0.035, 0.2, paint,
+      0,
+      axleLocal.y + Math.cos(a) * 0.43,
+      axleLocal.z + Math.sin(a) * 0.43);
+    seg.rotation.x = -a;
+    fork.add(seg);
+  }
+  const triple = box(0.3, 0.07, 0.16, steelDark, 0, 0.02, 0);
+  fork.add(triple);
+  // handlebar with grips, levers, mirrors, dash
+  const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.66, 10), chrome);
+  bar.rotation.z = Math.PI / 2;
+  bar.position.set(0, 0.14, -0.04);
   fork.add(bar);
-  const lamp = new THREE.Mesh(
-    new THREE.SphereGeometry(0.075, 10, 10),
-    new THREE.MeshStandardMaterial({ color: 0xfff3c9, emissive: 0xffd9a0, emissiveIntensity: 2.2 }),
+  for (const sx of [-1, 1]) {
+    const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.15, 10), black);
+    grip.rotation.z = Math.PI / 2;
+    grip.position.set(0.3 * sx, 0.14, -0.04);
+    fork.add(grip);
+    const lever = box(0.16, 0.015, 0.03, chrome, 0.26 * sx, 0.12, 0.05);
+    lever.rotation.y = -0.3 * sx;
+    fork.add(lever);
+    const stalk = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.3, 6), steelDark);
+    stalk.position.set(0.27 * sx, 0.3, -0.05);
+    stalk.rotation.z = -0.35 * sx;
+    fork.add(stalk);
+    const mirror = box(0.17, 0.11, 0.03, black, 0.33 * sx, 0.46, -0.06);
+    mirror.rotation.y = 0.25 * sx;
+    fork.add(mirror);
+    const glass = box(0.15, 0.09, 0.012, chrome, 0.33 * sx, 0.46, -0.078);
+    glass.rotation.y = 0.25 * sx;
+    fork.add(glass);
+    const indF = new THREE.Mesh(new THREE.SphereGeometry(0.04, 8, 8), orange);
+    indF.position.set(0.24 * sx, -0.08, 0.16);
+    fork.add(indF);
+  }
+  const dash = box(0.2, 0.05, 0.14, black, 0, 0.17, 0.03);
+  dash.rotation.x = -0.5;
+  fork.add(dash);
+  const dashScreen = box(0.16, 0.012, 0.1,
+    new THREE.MeshStandardMaterial({ color: 0x0b2b33, emissive: 0x1b7f8c, emissiveIntensity: 1.4 }), 0, 0.195, 0.028);
+  dashScreen.rotation.x = -0.5;
+  fork.add(dashScreen);
+  // windscreen
+  const screen = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.4, 0.34),
+    new THREE.MeshStandardMaterial({ color: 0xbfe3ff, transparent: true, opacity: 0.28, roughness: 0.15, metalness: 0.1, side: THREE.DoubleSide }),
   );
-  lamp.position.set(0, 0.78, 0.13);
-  fork.add(lamp);
-  const lampGlow = glowSprite('#ffd9a0', 0.85);
-  lampGlow.position.copy(lamp.position);
-  fork.add(lampGlow);
-  group.add(fork);
-  const tail = new THREE.Mesh(
-    new THREE.SphereGeometry(0.05, 8, 8),
-    new THREE.MeshStandardMaterial({ color: 0xff5544, emissive: 0xcc2211, emissiveIntensity: 1.6 }),
-  );
-  tail.position.set(0, 0.72, -0.68);
-  group.add(tail);
+  screen.position.set(0, 0.3, 0.14);
+  screen.rotation.x = -0.42;
+  fork.add(screen);
+  // headlight bucket + lens + real spotlight beam
+  const bucket = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.09, 0.16, 16), black);
+  bucket.rotation.x = Math.PI / 2;
+  bucket.position.set(0, -0.06, 0.18);
+  fork.add(bucket);
+  const headlightLens = new THREE.MeshStandardMaterial({ color: 0xfff6d8, emissive: 0xffdf9e, emissiveIntensity: 2.6, roughness: 0.3 });
+  const lens = new THREE.Mesh(new THREE.CircleGeometry(0.105, 18), headlightLens);
+  lens.position.set(0, -0.06, 0.265);
+  fork.add(lens);
+  const headlightGlow = glowSprite('#ffd9a0', 0.85);
+  headlightGlow.material.opacity = 0.3;
+  headlightGlow.position.set(0, -0.06, 0.32);
+  fork.add(headlightGlow);
+  const headlight = new THREE.SpotLight(0xffdf9e, 0, 34, 0.46, 0.55, 1.4);
+  headlight.position.set(0, -0.06, 0.3);
+  headlight.target.position.set(0, -0.85, 14);
+  fork.add(headlight, headlight.target);
+  body.add(fork);
+
   group.traverse((o) => {
     if (o instanceof THREE.Mesh) o.castShadow = true;
   });
-  return { group, wheels, fork };
+  screen.castShadow = false;
+  return { group, body, wheelFront, wheelRear, fork, kickstand, headlight, headlightLens, headlightGlow, tailLens, wheelRadius: WHEEL_R };
 }
+
+/** Back-compat: the old scooter is now the motorcycle. */
+export const createScooter = createMotorcycle;
 
 /** A billboard with a correctly-readable face on BOTH sides — a
  *  single DoubleSide plane shows mirrored text from behind. */
@@ -243,14 +446,15 @@ export function buildWorld(scene: THREE.Scene): WorldRefs {
   const skyMat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
-    uniforms: {},
+    uniforms: {
+      top: { value: new THREE.Color(0x1a0840) },
+      mid: { value: new THREE.Color(0x6b2461) },
+      hor: { value: new THREE.Color(0xff852f) },
+    },
     vertexShader: `varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
-    fragmentShader: `varying vec3 vP;
+    fragmentShader: `varying vec3 vP; uniform vec3 top; uniform vec3 mid; uniform vec3 hor;
       void main(){
         float h = normalize(vP).y;
-        vec3 top = vec3(0.10, 0.03, 0.24);
-        vec3 mid = vec3(0.42, 0.14, 0.38);
-        vec3 hor = vec3(1.0, 0.52, 0.26);
         vec3 col = h > 0.28 ? mix(mid, top, smoothstep(0.28, 0.85, h)) : mix(hor, mid, smoothstep(-0.02, 0.28, h));
         gl_FragColor = vec4(col, 1.0);
       }`,
@@ -269,7 +473,8 @@ export function buildWorld(scene: THREE.Scene): WorldRefs {
   sun.shadow.camera.far = 320;
   sun.shadow.bias = -0.0006;
   scene.add(sun);
-  scene.add(new THREE.HemisphereLight(0x8a5aa8, 0x1c1026, 0.98));
+  const hemi = new THREE.HemisphereLight(0x8a5aa8, 0x1c1026, 0.98);
+  scene.add(hemi);
   const sunBall = glowSprite('#ff9a4a', 90);
   sunBall.position.set(-330, 52, -110);
   scene.add(sunBall);
@@ -379,16 +584,18 @@ export function buildWorld(scene: THREE.Scene): WorldRefs {
     colliders.push({ x, z, r: 0.5 });
   };
   const lampPoleM = STEEL;
+  const lampHeadMats: THREE.MeshStandardMaterial[] = [];
+  const lampGlows: THREE.Sprite[] = [];
   const addLamp = (x: number, z: number) => {
     const gLamp = new THREE.Group();
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 4.4, 6), lampPoleM);
     pole.position.y = 2.2;
-    const head = new THREE.Mesh(
-      new THREE.SphereGeometry(0.17, 8, 8),
-      new THREE.MeshStandardMaterial({ color: 0xffe9bb, emissive: 0xffc478, emissiveIntensity: 2.4 }),
-    );
+    const headMat = new THREE.MeshStandardMaterial({ color: 0xffe9bb, emissive: 0xffc478, emissiveIntensity: 2.4 });
+    lampHeadMats.push(headMat);
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.17, 8, 8), headMat);
     head.position.y = 4.45;
     const glow = glowSprite('#ffc478', 2.4);
+    lampGlows.push(glow);
     glow.position.y = 4.45;
     gLamp.add(pole, head, glow);
     gLamp.position.set(x, 0, z);
@@ -906,6 +1113,203 @@ export function buildWorld(scene: THREE.Scene): WorldRefs {
     },
   });
 
+
+  // ---------- collectible gold stars ----------
+  const coins: CoinSpot[] = [];
+  const coinMat = new THREE.MeshStandardMaterial({ color: 0xffc93c, emissive: 0xd99a2b, emissiveIntensity: 0.85, roughness: 0.3, metalness: 0.7, flatShading: true });
+  const coinSpots: [number, number][] = [
+    [0, 8], [0, -14], [0, -30], [18, 0], [-18, 0], [18, -36], [-18, -36],
+    [36, 0], [-36, 0], [54, -18], [53.5, -6], [-54, -10], [36, 24], [36, 48],
+    [-18, 46], [-30, 90], [35, 90], [-58, 104], [72, 36], [-72, 18],
+    [90, -18], [-90, -54], [54, 54], [0, 62],
+  ];
+  for (const [cx2, cz2] of coinSpots) {
+    const gCoin = new THREE.Group();
+    const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.46, 0.1, 20), coinMat);
+    disc.rotation.x = Math.PI / 2;
+    const star = new THREE.Mesh(new THREE.OctahedronGeometry(0.3), coinMat);
+    star.scale.z = 0.45;
+    const glow = glowSprite('#ffd166', 2.1);
+    glow.material.opacity = 0.55;
+    gCoin.add(disc, star, glow);
+    gCoin.position.set(cx2, 1.15, cz2);
+    scene.add(gCoin);
+    coins.push({ group: gCoin, x: cx2, z: cz2, taken: false });
+  }
+  dynamic.push({
+    update: (_dt, t) => {
+      coins.forEach((c, i) => {
+        if (c.taken) return;
+        c.group.rotation.y = t * 2.2 + i;
+        c.group.position.y = 1.15 + Math.sin(t * 2.4 + i * 1.3) * 0.16;
+      });
+    },
+  });
+
+  // ---------- NPC traffic: cars on street loops ----------
+  interface NpcCar { group: THREE.Group; wheels: THREE.Group[]; path: [number, number][]; seg: number; t: number; speed: number }
+  const npcCars: NpcCar[] = [];
+  const carColors = [0xc94f4f, 0x4f7fc9, 0xe8e4da, 0x3f9e6b, 0x8a5fc9, 0xd97b2b];
+  const mkCar = (color: number) => {
+    const g = new THREE.Group();
+    const paintM = new THREE.MeshStandardMaterial({ color, roughness: 0.35, metalness: 0.4, flatShading: true });
+    const glassM = new THREE.MeshStandardMaterial({ color: 0x18222e, roughness: 0.2, metalness: 0.6, flatShading: true });
+    const bodyC = box(1.8, 0.55, 4.1, paintM, 0, 0.55, 0);
+    const cabin = box(1.6, 0.55, 2.1, glassM, 0, 1.08, -0.15);
+    const roofC = box(1.66, 0.08, 2.2, paintM, 0, 1.4, -0.15);
+    g.add(bodyC, cabin, roofC);
+    const wheels: THREE.Group[] = [];
+    for (const [wx, wz] of [[-0.82, 1.35], [0.82, 1.35], [-0.82, -1.35], [0.82, -1.35]] as [number, number][]) {
+      const w = new THREE.Group();
+      const tire = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.36, 0.24, 14), new THREE.MeshStandardMaterial({ color: 0x141519, roughness: 0.95 }));
+      tire.rotation.z = Math.PI / 2;
+      const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.17, 0.26, 10), new THREE.MeshStandardMaterial({ color: 0xb9c2cc, roughness: 0.35, metalness: 0.8 }));
+      hub.rotation.z = Math.PI / 2;
+      w.add(tire, hub);
+      w.position.set(wx, 0.36, wz);
+      g.add(w);
+      wheels.push(w);
+    }
+    const lampM = new THREE.MeshStandardMaterial({ color: 0xfff3c9, emissive: 0xffd9a0, emissiveIntensity: 2 });
+    for (const sx of [-0.6, 0.6]) {
+      const hl = box(0.34, 0.14, 0.06, lampM, sx, 0.62, 2.06);
+      g.add(hl);
+      const tl = box(0.34, 0.12, 0.06, new THREE.MeshStandardMaterial({ color: 0xff4438, emissive: 0xcc1a10, emissiveIntensity: 1.4 }), sx, 0.66, -2.06);
+      g.add(tl);
+    }
+    g.traverse((o) => { if (o instanceof THREE.Mesh) o.castShadow = true; });
+    return { group: g, wheels };
+  };
+  const carLoops: [number, number][][] = [
+    [[20.5, -70], [20.5, 66], [15.5, 66], [15.5, -70]],
+    [[-15.5, -70], [-15.5, 66], [-20.5, 66], [-20.5, -70]],
+    [[56.5, -70], [56.5, 66], [51.5, 66], [51.5, -70]],
+    [[-70, 20.5], [70, 20.5], [70, 15.5], [-70, 15.5]],
+    [[70, -15.5], [-70, -15.5], [-70, -20.5], [70, -20.5]],
+    [[-51.5, 66], [-51.5, -70], [-56.5, -70], [-56.5, 66]],
+  ];
+  carLoops.forEach((path, i) => {
+    const { group, wheels } = mkCar(carColors[i % carColors.length]);
+    scene.add(group);
+    npcCars.push({ group, wheels, path, seg: i % 4, t: (i * 0.37) % 1, speed: 7.5 + (i % 3) * 1.6 });
+  });
+  dynamic.push({
+    update: (dt) => {
+      for (const car of npcCars) {
+        const a = car.path[car.seg];
+        const b = car.path[(car.seg + 1) % car.path.length];
+        const segLen = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        car.t += (car.speed * dt) / segLen;
+        if (car.t >= 1) {
+          car.t = 0;
+          car.seg = (car.seg + 1) % car.path.length;
+        }
+        const a2 = car.path[car.seg];
+        const b2 = car.path[(car.seg + 1) % car.path.length];
+        const x = a2[0] + (b2[0] - a2[0]) * car.t;
+        const z = a2[1] + (b2[1] - a2[1]) * car.t;
+        car.group.position.set(x, 0, z);
+        const targetYaw = Math.atan2(b2[0] - a2[0], b2[1] - a2[1]);
+        let diff = targetYaw - car.group.rotation.y;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        car.group.rotation.y += diff * Math.min(1, dt * 3.2);
+        for (const w of car.wheels) w.rotation.x += (car.speed * dt) / 0.36;
+      }
+    },
+  });
+
+  // ---------- NPC pedestrians on the plazas ----------
+  interface Ped { group: THREE.Group; legL: THREE.Mesh; legR: THREE.Mesh; cx: number; cz: number; r: number; a: number; speed: number; phase: number }
+  const peds: Ped[] = [];
+  const pedColors = [0x4f7fc9, 0xc94f7f, 0x3f9e6b, 0xe8e4da, 0xd97b2b, 0x8a5fc9, 0x2b8a8f, 0xc9b44f];
+  const pedSpots: [number, number, number][] = [
+    [0, 2, 9], [-54, -18, 7.5], [53.5, -18, 6], [36, 36, 9], [0, -52, 8],
+    [-18, 48, 6], [18, 18, 5], [-36, 36, 8],
+  ];
+  pedSpots.forEach(([cx3, cz3, r], i) => {
+    const g = new THREE.Group();
+    const shirtM = new THREE.MeshStandardMaterial({ color: pedColors[i % pedColors.length], roughness: 0.85, flatShading: true });
+    const skinM = new THREE.MeshStandardMaterial({ color: 0xc98d64, roughness: 0.85, flatShading: true });
+    const pantsM = new THREE.MeshStandardMaterial({ color: 0x2a2f3d, roughness: 0.9, flatShading: true });
+    const torso = box(0.46, 0.62, 0.28, shirtM, 0, 1.12, 0);
+    const headP = new THREE.Mesh(new THREE.SphereGeometry(0.21, 12, 10), skinM);
+    headP.position.y = 1.68;
+    const hairP = new THREE.Mesh(new THREE.SphereGeometry(0.22, 12, 8), new THREE.MeshStandardMaterial({ color: 0x1c130c, roughness: 0.95, flatShading: true }));
+    hairP.scale.y = 0.75;
+    hairP.position.y = 1.78;
+    const legL = box(0.16, 0.78, 0.16, pantsM, -0.12, 0.42, 0);
+    const legR = box(0.16, 0.78, 0.16, pantsM, 0.12, 0.42, 0);
+    const armL = box(0.13, 0.56, 0.13, shirtM, -0.32, 1.12, 0);
+    const armR = box(0.13, 0.56, 0.13, shirtM, 0.32, 1.12, 0);
+    g.add(torso, headP, hairP, legL, legR, armL, armR);
+    g.traverse((o) => { if (o instanceof THREE.Mesh) o.castShadow = true; });
+    scene.add(g);
+    peds.push({ group: g, legL, legR, cx: cx3, cz: cz3, r, a: i * 0.9, speed: (0.14 + (i % 3) * 0.035) * (i % 2 ? 1 : -1), phase: i * 1.7 });
+  });
+  dynamic.push({
+    update: (dt, t) => {
+      for (const ped of peds) {
+        ped.a += ped.speed * dt;
+        const x = ped.cx + Math.cos(ped.a) * ped.r;
+        const z = ped.cz + Math.sin(ped.a) * ped.r;
+        ped.group.position.set(x, Math.abs(Math.sin(t * 5.2 + ped.phase)) * 0.045, z);
+        const dirSign = ped.speed > 0 ? 1 : -1;
+        ped.group.rotation.y = Math.atan2(-Math.sin(ped.a) * dirSign, Math.cos(ped.a) * dirSign);
+        const swing = Math.sin(t * 5.2 + ped.phase) * 0.34;
+        ped.legL.rotation.x = swing;
+        ped.legR.rotation.x = -swing;
+      }
+    },
+  });
+
+  // ---------- time of day ----------
+  const TOD: Record<TimeOfDay, {
+    top: number; mid: number; hor: number; fog: number;
+    sunColor: number; sunI: number; sunPos: [number, number, number];
+    hemiI: number; lampI: number; lampGlow: number;
+  }> = {
+    sunset: { top: 0x1a0840, mid: 0x6b2461, hor: 0xff852f, fog: 0x351b4d, sunColor: 0xffb36b, sunI: 2.4, sunPos: [-90, 62, -30], hemiI: 0.98, lampI: 2.4, lampGlow: 1 },
+    night: { top: 0x030612, mid: 0x0a1230, hor: 0x1d2a52, fog: 0x0a1024, sunColor: 0x9db8ff, sunI: 0.55, sunPos: [60, 90, -40], hemiI: 0.42, lampI: 3.4, lampGlow: 1.5 },
+    day: { top: 0x2e7fd9, mid: 0x7ec3ee, hor: 0xd8f0fb, fog: 0xbfe0f2, sunColor: 0xfff3dd, sunI: 3.4, sunPos: [70, 120, 40], hemiI: 1.55, lampI: 0.25, lampGlow: 0.06 },
+  };
+  let todTarget = TOD.sunset;
+  const setTimeOfDay = (mode: TimeOfDay, instant = false) => {
+    todTarget = TOD[mode];
+    if (instant) {
+      const u = skyMat.uniforms;
+      (u.top.value as THREE.Color).set(todTarget.top);
+      (u.mid.value as THREE.Color).set(todTarget.mid);
+      (u.hor.value as THREE.Color).set(todTarget.hor);
+      if (scene.fog) scene.fog.color.set(todTarget.fog);
+      sun.color.set(todTarget.sunColor);
+      sun.intensity = todTarget.sunI;
+      sun.position.set(...todTarget.sunPos);
+      hemi.intensity = todTarget.hemiI;
+      for (const m of lampHeadMats) m.emissiveIntensity = todTarget.lampI;
+      for (const gSprite of lampGlows) (gSprite.material as THREE.SpriteMaterial).opacity = todTarget.lampGlow;
+    }
+  };
+  dynamic.push({
+    update: (dt) => {
+      const k = Math.min(1, dt * 1.6);
+      const u = skyMat.uniforms;
+      (u.top.value as THREE.Color).lerp(new THREE.Color(todTarget.top), k);
+      (u.mid.value as THREE.Color).lerp(new THREE.Color(todTarget.mid), k);
+      (u.hor.value as THREE.Color).lerp(new THREE.Color(todTarget.hor), k);
+      if (scene.fog) scene.fog.color.lerp(new THREE.Color(todTarget.fog), k);
+      sun.color.lerp(new THREE.Color(todTarget.sunColor), k);
+      sun.intensity += (todTarget.sunI - sun.intensity) * k;
+      sun.position.lerp(new THREE.Vector3(...todTarget.sunPos), k);
+      hemi.intensity += (todTarget.hemiI - hemi.intensity) * k;
+      for (const m of lampHeadMats) m.emissiveIntensity += (todTarget.lampI - m.emissiveIntensity) * k;
+      for (const gSprite of lampGlows) {
+        const m = gSprite.material as THREE.SpriteMaterial;
+        m.opacity += (todTarget.lampGlow - m.opacity) * k;
+      }
+    },
+  });
+
   return {
     colliders,
     boxes,
@@ -915,6 +1319,8 @@ export function buildWorld(scene: THREE.Scene): WorldRefs {
     deckY,
     deckCenter,
     deckRadius: 8.2,
+    coins,
+    setTimeOfDay,
     update: (dt, t) => {
       for (const d of dynamic) d.update(dt, t);
     },

@@ -11,6 +11,25 @@ export const PROFILE = {
   portfolio: 'https://umararifrana.web.app',
 };
 
+/**
+ * Background music. Leave `url` empty to play the built-in chill loop
+ * generated live with WebAudio (original, no copyright issues).
+ * To use a favourite song instead, drop the audio file in public/ and set
+ * url to its path, e.g. '/world/my-song.mp3' — that is the only change
+ * needed. Only publish music you have the rights to host.
+ */
+export const MUSIC = {
+  title: 'Sunset City — built-in chill loop',
+  url: '',
+  // Umar's favourite song, streamed legally via YouTube embed (official
+  // Kaavish channel upload, verified via YouTube oEmbed 2026-12-14).
+  // The visitor presses play; no copyrighted audio is hosted here.
+  favourite: {
+    label: '♪ Tere Pyar Mein — Kaavish',
+    youtubeId: '0jrikeZ7a5k',
+  },
+};
+
 export interface WorldProject {
   title: string;
   tagline: string;

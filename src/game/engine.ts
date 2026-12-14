@@ -1,6 +1,17 @@
 import * as THREE from 'three';
-import { buildWorld, createAvatar, createScooter, ZONES, type WorldRefs, type AvatarRig, type ScooterRig } from './world';
+import { buildWorld, createAvatar, createMotorcycle, ZONES, type WorldRefs, type AvatarRig, type BikeRig, type TimeOfDay } from './world';
 import { PROJECTS, type ZoneId } from '../config/content';
+import { AudioSystem } from './audio';
+
+export interface HudState {
+  speedKmh: number;
+  riding: boolean;
+  coins: number;
+  totalCoins: number;
+  musicOn: boolean;
+  headlightOn: boolean;
+  timeOfDay: TimeOfDay;
+}
 
 export interface HudCallbacks {
   onZone: (z: ZoneId | null) => void;
@@ -8,6 +19,7 @@ export interface HudCallbacks {
   onMode: (m: string) => void;
   onStart: () => void;
   onProject: (index: number | null) => void;
+  onHud: (h: HudState) => void;
 }
 
 type Mode = 'walk' | 'ride' | 'lift-up' | 'deck' | 'lift-down';
@@ -21,7 +33,8 @@ export class Engine {
   private camera: THREE.PerspectiveCamera;
   private world: WorldRefs;
   private avatar: AvatarRig;
-  private scooter: ScooterRig;
+  private scooter: BikeRig;
+  private audio = new AudioSystem();
   private cb: HudCallbacks;
   private clock = new THREE.Clock();
   private raf = 0;
@@ -43,6 +56,14 @@ export class Engine {
   private scooterHeading = Math.PI * 0.9;
   private scooterSpeed = 0;
   private steerVis = 0;
+  private steerInput = 0;
+  private lean = 0;
+  private parkedLean = 0.13;
+  private coinsCollected = 0;
+  private headlightOn = false;
+  private timeOfDay: TimeOfDay = 'sunset';
+  private lastHudAt = 0;
+  private fovNow = 55;
 
   private mode: Mode = 'walk';
   private liftT = 0;
@@ -71,9 +92,10 @@ export class Engine {
     this.world = buildWorld(this.scene);
     this.avatar = createAvatar();
     this.scene.add(this.avatar.group);
-    this.scooter = createScooter();
+    this.scooter = createMotorcycle();
     this.scooter.group.position.copy(this.scooterPos);
     this.scooter.group.rotation.y = this.scooterHeading;
+    this.scooter.group.rotation.z = this.parkedLean; // resting on its kickstand
     this.scene.add(this.scooter.group);
 
     const params = new URLSearchParams(window.location.search);
@@ -90,6 +112,27 @@ export class Engine {
       const n = av.split(',').map(Number);
       if (n.length >= 2) this.pos.set(n[0], 0, n[1]);
       if (n.length >= 3) this.heading = n[2];
+    }
+    const tod = params.get('tod');
+    if (tod === 'night' || tod === 'day' || tod === 'sunset') {
+      this.timeOfDay = tod;
+      this.world.setTimeOfDay(tod, true);
+      if (tod === 'night') this.setHeadlight(true);
+    }
+    if (params.get('ride')) {
+      this.started = true;
+      this.mode = 'ride';
+      this.parkedLean = 0;
+      this.scooter.kickstand.visible = false;
+      this.scooter.group.rotation.z = 0;
+      const sp = Number(params.get('speed') || 0);
+      if (sp) this.scooterSpeed = sp;
+      if (params.get('bike')) {
+        const n = (params.get('bike') as string).split(',').map(Number);
+        if (n.length >= 2) this.scooterPos.set(n[0], 0, n[1]);
+        if (n.length >= 3) this.scooterHeading = n[2];
+      }
+      this.camYaw = this.scooterHeading;
     }
     if (params.get('deck')) {
       this.mode = 'deck';
@@ -108,6 +151,68 @@ export class Engine {
       this.started = true;
       this.cb.onStart();
     }
+  }
+
+  toggleMusic(): boolean {
+    const on = this.audio.toggleMusic();
+    this.pushHud(true);
+    return on;
+  }
+  startMusic() {
+    this.audio.startMusic();
+    this.pushHud(true);
+  }
+  setMusicVolume(v: number) {
+    this.audio.setVolume(v);
+  }
+  horn() {
+    this.audio.horn();
+  }
+  toggleHeadlight(): boolean {
+    this.setHeadlight(!this.headlightOn);
+    return this.headlightOn;
+  }
+  private setHeadlight(on: boolean) {
+    this.headlightOn = on;
+    this.scooter.headlight.intensity = on ? 260 : 0;
+    this.scooter.headlightLens.emissiveIntensity = on ? 4.2 : 1.1;
+    this.scooter.headlightGlow.material.opacity = on ? 1 : 0.35;
+    this.scooter.tailLens.emissiveIntensity = on ? 2.6 : 1.4;
+    this.pushHud(true);
+  }
+  cycleTimeOfDay(): TimeOfDay {
+    const order: TimeOfDay[] = ['sunset', 'night', 'day'];
+    this.timeOfDay = order[(order.indexOf(this.timeOfDay) + 1) % order.length];
+    this.world.setTimeOfDay(this.timeOfDay);
+    if (this.timeOfDay === 'night' && !this.headlightOn) this.setHeadlight(true);
+    this.pushHud(true);
+    return this.timeOfDay;
+  }
+  screenshot(): string {
+    this.renderer.render(this.scene, this.camera);
+    return this.canvas.toDataURL('image/png');
+  }
+  minimapState() {
+    return {
+      x: this.pos.x, z: this.pos.z, heading: this.heading,
+      bikeX: this.scooterPos.x, bikeZ: this.scooterPos.z,
+      riding: this.mode === 'ride',
+      coins: this.world.coins.filter((c) => !c.taken).map((c) => ({ x: c.x, z: c.z })),
+    };
+  }
+  private pushHud(force = false) {
+    const now = performance.now();
+    if (!force && now - this.lastHudAt < 90) return;
+    this.lastHudAt = now;
+    this.cb.onHud({
+      speedKmh: Math.round(Math.abs(this.scooterSpeed) * 3.6),
+      riding: this.mode === 'ride',
+      coins: this.coinsCollected,
+      totalCoins: this.world.coins.length,
+      musicOn: this.audio.musicOn,
+      headlightOn: this.headlightOn,
+      timeOfDay: this.timeOfDay,
+    });
   }
 
   setJoystick(x: number, y: number) {
@@ -134,15 +239,26 @@ export class Engine {
     if (this.mode === 'walk') {
       if (this.pos.distanceTo(new THREE.Vector3(this.scooterPos.x, 0, this.scooterPos.z)) < 3.1) {
         this.mode = 'ride';
+        this.scooter.kickstand.visible = false;
+        this.camYaw = this.scooterHeading;
         this.cb.onMode('ride');
+        this.pushHud(true);
       } else if (Math.hypot(this.pos.x - 0, this.pos.z + 46) < 2.8 && this.groundY < 2) {
         this.mode = 'lift-up';
         this.liftT = 0;
         this.cb.onMode('lift');
       }
     } else if (this.mode === 'ride') {
+      if (Math.abs(this.scooterSpeed) > 2.2) {
+        this.setPrompt('Slow down first — then E to get off');
+        return;
+      }
       this.mode = 'walk';
       this.scooterSpeed = 0;
+      this.lean = 0;
+      this.scooter.kickstand.visible = true;
+      this.audio.setEngine(false, 0, 0);
+      this.pushHud(true);
       // step off to the side
       const side = new THREE.Vector3(Math.cos(this.scooterHeading), 0, -Math.sin(this.scooterHeading));
       this.pos.copy(this.scooterPos).addScaledVector(side, 1.1);
@@ -175,6 +291,10 @@ export class Engine {
       e.preventDefault();
       this.pressInteract();
     }
+    if (k === 'h') this.horn();
+    if (k === 'l') this.toggleHeadlight();
+    if (k === 'm') this.toggleMusic();
+    if (k === 'n') this.cycleTimeOfDay();
     if (this.started && ['arrowup', 'arrowdown', ' '].includes(k)) e.preventDefault();
   };
   private onKeyUp = (e: KeyboardEvent) => {
@@ -328,9 +448,34 @@ export class Engine {
       liftY: +this.world.liftPlatform.position.y.toFixed(2),
       proj: this.projectNow,
       zone: this.zoneNow,
+      speedKmh: Math.round(Math.abs(this.scooterSpeed) * 3.6),
+      lean: +this.lean.toFixed(3),
+      steer: +this.steerVis.toFixed(3),
+      coins: this.coinsCollected,
+      fov: +this.camera.fov.toFixed(1),
+      headlight: this.headlightOn,
+      tod: this.timeOfDay,
+      music: this.audio.musicOn,
     };
+    this.pushHud();
     this.renderer.render(this.scene, this.camera);
   };
+
+  private collectCoins() {
+    for (const c of this.world.coins) {
+      if (c.taken) continue;
+      if (Math.hypot(this.pos.x - c.x, this.pos.z - c.z) < 1.7) {
+        c.taken = true;
+        c.group.visible = false;
+        this.coinsCollected += 1;
+        this.audio.coin();
+        this.pushHud(true);
+        if (this.coinsCollected === this.world.coins.length) {
+          this.setPrompt('All gold stars collected — city champion!');
+        }
+      }
+    }
+  }
 
   private update(dt: number, t: number) {
     const { f, s } = this.inputVec();
@@ -374,45 +519,95 @@ export class Engine {
       }
       this.pos.y = this.groundY;
       this.animateAvatar(dt, this.speed);
+      if (this.mode === 'walk') this.collectCoins();
       this.updatePromptsAndZones();
       this.updateProjectProximity();
     } else if (this.mode === 'ride') {
-      const maxF = 15.5;
-      const target = f > 0 ? maxF * f : f < 0 ? 5 * f : 0;
-      const accel = target > this.scooterSpeed ? 9 : 16;
-      this.scooterSpeed += THREE.MathUtils.clamp(target - this.scooterSpeed, -accel * dt, accel * dt);
-      if (Math.abs(this.scooterSpeed) > 0.1) {
-        this.scooterHeading -= s * dt * 1.35 * Math.sign(this.scooterSpeed) * Math.min(1, Math.abs(this.scooterSpeed) / 6);
+      // --- realistic motorcycle movement ---
+      const MAX_SPEED = 21; // m/s ≈ 76 km/h
+      const MAX_REVERSE = 4.5;
+      // smooth steering input (bars don't teleport)
+      this.steerInput += (s - this.steerInput) * Math.min(1, dt * 7);
+      if (f > 0) {
+        // throttle: strong launch, easing off near top speed
+        const accel = 8.2 * (1 - Math.max(0, this.scooterSpeed) / (MAX_SPEED * 1.12)) * f;
+        this.scooterSpeed += accel * dt;
+      } else if (f < 0) {
+        if (this.scooterSpeed > 0.6) {
+          this.scooterSpeed -= 15 * dt; // braking
+        } else {
+          this.scooterSpeed = Math.max(-MAX_REVERSE, this.scooterSpeed + 4.5 * f * dt); // reverse
+        }
+      } else {
+        // engine braking + rolling drag when coasting
+        const drag = 1.1 + Math.abs(this.scooterSpeed) * 0.16;
+        this.scooterSpeed -= Math.sign(this.scooterSpeed) * Math.min(Math.abs(this.scooterSpeed), drag * dt);
       }
-      this.steerVis += ((s * -0.4) - this.steerVis) * Math.min(1, dt * 8);
+      this.scooterSpeed = THREE.MathUtils.clamp(this.scooterSpeed, -MAX_REVERSE, MAX_SPEED);
+      const speedAbs = Math.abs(this.scooterSpeed);
+      const speed01 = speedAbs / MAX_SPEED;
+      if (speedAbs > 0.15) {
+        // steering authority: nimble slow, stable fast
+        const yawRate = this.steerInput * 1.55 * Math.min(1, speedAbs / 5) / (1 + speedAbs * 0.055);
+        this.scooterHeading -= yawRate * dt * Math.sign(this.scooterSpeed);
+      }
+      // lean into the turn, proportional to steering and speed
+      const leanTarget = -this.steerInput * 0.52 * Math.min(1, speedAbs / 11) * Math.sign(this.scooterSpeed || 1);
+      this.lean += (leanTarget - this.lean) * Math.min(1, dt * 5.5);
+      // front wheel visual steering (more angle at low speed)
+      const steerTarget = -this.steerInput * 0.48 / (1 + speedAbs * 0.14);
+      this.steerVis += (steerTarget - this.steerVis) * Math.min(1, dt * 9);
       const dir = new THREE.Vector3(Math.sin(this.scooterHeading), 0, Math.cos(this.scooterHeading));
+      const prevX = this.scooterPos.x;
+      const prevZ = this.scooterPos.z;
       this.scooterPos.addScaledVector(dir, this.scooterSpeed * dt);
       this.resolveCollisions(this.scooterPos);
-      this.scooter.group.position.copy(this.scooterPos);
+      // hitting something scrubs speed, like a real bump
+      const moved = Math.hypot(this.scooterPos.x - prevX, this.scooterPos.z - prevZ);
+      if (speedAbs > 3 && moved < speedAbs * dt * 0.35) this.scooterSpeed *= 0.55;
+      // suspension bob: idle thump + road buzz at speed
+      const bob = Math.sin(t * 26) * 0.006 * (0.4 + speed01) + Math.sin(t * 9.3) * 0.008 * speed01;
+      this.scooter.group.position.set(this.scooterPos.x, bob, this.scooterPos.z);
       this.scooter.group.rotation.y = this.scooterHeading;
+      this.scooter.group.rotation.z = this.lean;
+      this.scooter.body.position.y = Math.sin(t * 31) * 0.004 * speed01;
       this.scooter.fork.rotation.y = this.steerVis;
-      for (const w of this.scooter.wheels) w.rotation.x -= (this.scooterSpeed * dt) / 0.34;
-      // avatar rides (seated on the rear seat, hands on the bar)
+      const spin = (this.scooterSpeed * dt) / this.scooter.wheelRadius;
+      this.scooter.wheelFront.rotation.x += spin;
+      this.scooter.wheelRear.rotation.x += spin;
+      this.audio.setEngine(true, speed01, f);
+      // --- rider seated properly: hips on seat, hands on bars, feet on pegs ---
       this.pos.copy(this.scooterPos);
       this.pos.y = 0;
       this.heading = this.scooterHeading;
-      this.avatar.group.position.set(
-        this.scooterPos.x - dir.x * 0.18,
-        0,
-        this.scooterPos.z - dir.z * 0.18,
-      );
+      const side = new THREE.Vector3(Math.cos(this.scooterHeading), 0, -Math.sin(this.scooterHeading));
+      this.avatar.group.position.copy(this.scooterPos)
+        .addScaledVector(dir, -0.34)
+        .addScaledVector(side, Math.sin(this.lean) * -0.85);
+      this.avatar.group.position.y = 0.1 + bob;
+      this.avatar.group.rotation.order = 'YXZ';
       this.avatar.group.rotation.y = this.scooterHeading;
-      this.avatar.legL.rotation.x = -0.95;
-      this.avatar.legR.rotation.x = -0.95;
-      this.avatar.armL.rotation.x = -0.95;
-      this.avatar.armR.rotation.x = -0.95;
-      this.avatar.armL.rotation.z = 0.12;
-      this.avatar.armR.rotation.z = -0.12;
-      this.avatar.body.position.y = Math.sin(t * 31) * 0.008 * Math.abs(this.scooterSpeed);
-      this.setPrompt('E / tap button — get off the scooter');
+      this.avatar.group.rotation.z = this.lean * 0.92;
+      this.avatar.body.rotation.x = 0.22 + speed01 * 0.12; // crouch with speed
+      this.avatar.body.position.y = 0;
+      this.avatar.legL.rotation.x = -1.32;
+      this.avatar.legR.rotation.x = -1.32;
+      this.avatar.legL.rotation.z = 0.22;
+      this.avatar.legR.rotation.z = -0.22;
+      this.avatar.shinL.rotation.x = 1.28;
+      this.avatar.shinR.rotation.x = 1.28;
+      this.avatar.armL.rotation.x = -0.92;
+      this.avatar.armR.rotation.x = -0.92;
+      this.avatar.armL.rotation.z = 0.34;
+      this.avatar.armR.rotation.z = -0.34;
+      this.avatar.foreL.rotation.x = -0.38;
+      this.avatar.foreR.rotation.x = -0.38;
+      this.avatar.head.rotation.x = -0.14;
+      this.collectCoins();
+      this.setPrompt(speedAbs > 2.2 ? null : 'E — get off · H horn · L headlight');
       this.setZone(null);
       this.clearProject();
-      this.updateCamera(dt, 11.5);
+      this.updateCamera(dt, 10.5 + speed01 * 3.2);
       return;
     } else if (this.mode === 'lift-up' || this.mode === 'lift-down') {
       const dur = 6.5;
@@ -450,8 +645,20 @@ export class Engine {
     if (this.mode === 'walk' || this.mode === 'deck') {
       this.avatar.group.position.copy(this.pos);
       this.avatar.group.rotation.y = this.heading;
+      this.avatar.group.rotation.z = 0;
+      this.avatar.body.rotation.x = 0;
+      this.avatar.head.rotation.x = 0;
+      this.avatar.legL.rotation.z = 0;
+      this.avatar.legR.rotation.z = 0;
+      this.avatar.shinL.rotation.x = 0;
+      this.avatar.shinR.rotation.x = 0;
+      this.avatar.foreL.rotation.x = -0.12;
+      this.avatar.foreR.rotation.x = -0.12;
       this.avatar.armL.rotation.z = 0.06;
       this.avatar.armR.rotation.z = -0.06;
+      // parked bike settles onto its kickstand
+      this.parkedLean += (0.13 - this.parkedLean) * Math.min(1, dt * 4);
+      if (this.mode === 'walk') this.scooter.group.rotation.z = this.parkedLean;
       this.updateCamera(dt, 9.5);
     }
 
@@ -493,7 +700,7 @@ export class Engine {
     if (this.mode === 'walk') {
       const dScooter = Math.hypot(this.pos.x - this.scooterPos.x, this.pos.z - this.scooterPos.z);
       const dLift = Math.hypot(this.pos.x, this.pos.z + 46);
-      if (dScooter < 3.1) this.setPrompt('E / tap button — ride the scooter');
+      if (dScooter < 3.1) this.setPrompt('E / tap button — ride the motorcycle');
       else if (dLift < 2.9) this.setPrompt('E / tap button — ride the lift to the clouds');
       else this.setPrompt(null);
       let zone: ZoneId | null = null;
@@ -518,19 +725,40 @@ export class Engine {
       return;
     }
     if (!this.started) return;
-    // ease the orbit back behind the avatar while moving
-    if (!this.dragging && performance.now() - this.lastDragEnd > 2500 && this.speed > 1) {
-      let diff = this.heading - this.camYaw;
+    const riding = this.mode === 'ride';
+    const moving = riding ? Math.abs(this.scooterSpeed) > 1.2 : this.speed > 1;
+    const faceHeading = riding ? this.scooterHeading : this.heading;
+    // chase cam: ease in behind the character/bike while moving;
+    // a drag orbits freely, then the camera glides back behind.
+    if (!this.dragging && moving && performance.now() - this.lastDragEnd > 1100) {
+      let diff = faceHeading - this.camYaw;
       while (diff > Math.PI) diff -= Math.PI * 2;
       while (diff < -Math.PI) diff += Math.PI * 2;
-      this.camYaw += diff * Math.min(1, dt * 1.1);
+      this.camYaw += diff * Math.min(1, dt * (riding ? 2.4 : 1.7));
+      const pitchTarget = riding ? 0.23 : 0.32;
+      this.camPitch += (pitchTarget - this.camPitch) * Math.min(1, dt * 1.6);
     }
-    const anchor = new THREE.Vector3(this.pos.x, this.pos.y + 1.7, this.pos.z);
-    const cx = this.pos.x - Math.sin(this.camYaw) * dist * Math.cos(this.camPitch);
-    const cz = this.pos.z - Math.cos(this.camYaw) * dist * Math.cos(this.camPitch);
-    const cy = this.pos.y + 1.6 + Math.sin(this.camPitch) * dist;
-    const target = new THREE.Vector3(cx, Math.max(1.1, cy), cz);
-    this.camPos.lerp(target, Math.min(1, dt * 5.5));
+    // FOV kick with bike speed sells the velocity
+    const fovTarget = riding ? 55 + Math.min(1, Math.abs(this.scooterSpeed) / 21) * 11 : 55;
+    if (Math.abs(fovTarget - this.fovNow) > 0.05) {
+      this.fovNow += (fovTarget - this.fovNow) * Math.min(1, dt * 3.5);
+      this.camera.fov = this.fovNow;
+      this.camera.updateProjectionMatrix();
+    }
+    const anchorBase = riding ? this.scooterPos : this.pos;
+    const lookAhead = riding ? Math.min(4.5, Math.abs(this.scooterSpeed) * 0.22) : 0;
+    const anchor = new THREE.Vector3(
+      anchorBase.x + Math.sin(faceHeading) * lookAhead,
+      anchorBase.y + 1.65,
+      anchorBase.z + Math.cos(faceHeading) * lookAhead,
+    );
+    const cx = anchorBase.x - Math.sin(this.camYaw) * dist * Math.cos(this.camPitch);
+    const cz = anchorBase.z - Math.cos(this.camYaw) * dist * Math.cos(this.camPitch);
+    const cy = anchorBase.y + 1.6 + Math.sin(this.camPitch) * dist;
+    const target = new THREE.Vector3(cx, Math.max(1.25, cy), cz);
+    // smooth follow: critically-damped-ish lerp, tighter while riding
+    this.camPos.lerp(target, Math.min(1, dt * (riding ? 6.5 : 5.5)));
+    if (this.camPos.y < 1.1) this.camPos.y = 1.1; // never under the street
     this.camera.position.copy(this.camPos);
     this.camera.lookAt(anchor);
   }
